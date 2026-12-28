@@ -101,31 +101,115 @@ def align_to_after(
     return aligned
 
 
-def find_closest_match(
-    detection: Detection,
-    candidates: list[Detection],
-    used: set[int],
-    max_distance: float | None = None,
-) -> int | None:
-    """Find the closest unused candidate with the same label."""
-    best_index = None
-    best_distance = math.inf
-
-    for index, candidate in enumerate(candidates):
-        if index in used or candidate.label != detection.label:
+def match_closest_pairs(
+    before: list[Detection],
+    after: list[Detection],
+    used_before: set[int],
+    used_after: set[int],
+    max_distance: float = math.inf,
+) -> list[tuple[int, int]]:
+    """Pair same-label objects, starting with the closest pair overall."""
+    pairs = []
+    for i, before_detection in enumerate(before):
+        if i in used_before:
             continue
-        distance = math.dist(detection.center, candidate.center)
-        if max_distance is not None and distance > max_distance:
-            continue
-        if distance < best_distance:
-            best_distance = distance
-            best_index = index
+        for j, after_detection in enumerate(after):
+            if j in used_after or after_detection.label != before_detection.label:
+                continue
+            distance = math.dist(before_detection.center, after_detection.center)
+            if distance <= max_distance:
+                pairs.append((distance, i, j))
 
-    return best_index
+    pairs.sort()
+    matches = []
+    for _, i, j in pairs:
+        if i in used_before or j in used_after:
+            continue
+        used_before.add(i)
+        used_after.add(j)
+        matches.append((i, j))
+    return matches
+
+
+def compare_detections(
+    before: list[Detection],
+    after: list[Detection],
+    image_size: tuple[int, int],
+    movement_threshold: float = 0.05,
+) -> dict:
+    """Report which objects moved, stayed in place, appeared, or disappeared."""
+    if not math.isfinite(movement_threshold) or movement_threshold < 0:
+        raise ValueError("Movement threshold must be a finite, non-negative number.")
+
+    diagonal = math.hypot(*image_size)
+    used_before: set[int] = set()
+    used_after: set[int] = set()
+    changes = []
+    unchanged = []
+
+    def matched_item(i: int, j: int, status: str) -> dict:
+        distance = math.dist(before[i].center, after[j].center)
+        return {
+            "status": status,
+            "label": before[i].label,
+            "before": asdict(before[i]),
+            "after": asdict(after[j]),
+            "distance_pixels": round(distance, 2),
+        }
+
+    # First, pair objects that stayed in place.
+    stationary = match_closest_pairs(
+        before, after, used_before, used_after, movement_threshold * diagonal
+    )
+    for i, j in stationary:
+        unchanged.append(matched_item(i, j, "unchanged"))
+
+    # Then, pair the remaining objects of the same label. These have moved.
+    for i, j in match_closest_pairs(before, after, used_before, used_after):
+        changes.append(matched_item(i, j, "moved"))
+
+    for j, detection in enumerate(after):
+        if j not in used_after:
+            changes.append(
+                {
+                    "status": "appeared",
+                    "label": detection.label,
+                    "before": None,
+                    "after": asdict(detection),
+                    "distance_pixels": None,
+                }
+            )
+
+    for i, detection in enumerate(before):
+        if i not in used_before:
+            changes.append(
+                {
+                    "status": "disappeared",
+                    "label": detection.label,
+                    "before": asdict(detection),
+                    "after": None,
+                    "distance_pixels": None,
+                }
+            )
+
+    changes = [{"id": number, **change} for number, change in enumerate(changes, start=1)]
+    summary = {
+        status: sum(change["status"] == status for change in changes)
+        for status in ("moved", "appeared", "disappeared")
+    }
+    summary["unchanged"] = len(unchanged)
+
+    return {
+        "image_size": {"width": image_size[0], "height": image_size[1]},
+        "movement_threshold": movement_threshold,
+        "summary": summary,
+        "changes": changes,
+        "unchanged": unchanged,
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Detect objects in before and after photos.")
+    parser = argparse.ArgumentParser(description="Find moved objects in before and after photos.")
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--confidence", type=float, default=0.7)
@@ -134,7 +218,7 @@ def main() -> None:
         "--movement-threshold",
         type=float,
         default=0.05,
-        help="Minimum movement as a fraction of the image diagonal.",
+        help="Movement threshold as a fraction of the image diagonal.",
     )
     args = parser.parse_args()
 
@@ -145,68 +229,10 @@ def main() -> None:
     after_detections = detector.detect(after, args.confidence)
     before_detections = align_to_after(before_detections, before.size, after.size)
 
-    diagonal = math.hypot(after.width, after.height)
-    max_distance = args.movement_threshold * diagonal
-    used_after: set[int] = set()
-    used_before: set[int] = set()
-    matches = []
-
-    def add_match(before_index: int, after_index: int, status: str) -> None:
-        before_detection = before_detections[before_index]
-        after_detection = after_detections[after_index]
-        distance = math.dist(before_detection.center, after_detection.center)
-        used_before.add(before_index)
-        used_after.add(after_index)
-        matches.append(
-            {
-                "status": status,
-                "label": before_detection.label,
-                "before": asdict(before_detection),
-                "after": asdict(after_detection),
-                "distance_pixels": round(distance, 2),
-            }
-        )
-
-    # First, pair objects that stayed in place.
-    for before_index, before_detection in enumerate(before_detections):
-        match_index = find_closest_match(before_detection, after_detections, used_after)
-        if match_index is None:
-            continue
-        distance = math.dist(before_detection.center, after_detections[match_index].center)
-        if distance <= max_distance:
-            add_match(before_index, match_index, "unchanged")
-
-    # Then, pair the remaining objects of the same label. These have moved.
-    for before_index, before_detection in enumerate(before_detections):
-        if before_index in used_before:
-            continue
-        match_index = find_closest_match(before_detection, after_detections, used_after)
-        if match_index is None:
-            matches.append(
-                {
-                    "status": "disappeared",
-                    "label": before_detection.label,
-                    "before": asdict(before_detection),
-                    "after": None,
-                    "distance_pixels": None,
-                }
-            )
-            continue
-        add_match(before_index, match_index, "moved")
-
-    for index, after_detection in enumerate(after_detections):
-        if index not in used_after:
-            matches.append(
-                {
-                    "status": "appeared",
-                    "label": after_detection.label,
-                    "before": None,
-                    "after": asdict(after_detection),
-                    "distance_pixels": None,
-                }
-            )
-
-    print(json.dumps(matches, indent=2))
+    result = compare_detections(
+        before_detections, after_detections, after.size, args.movement_threshold
+    )
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":
