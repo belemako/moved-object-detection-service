@@ -1,13 +1,21 @@
 import io
-from pathlib import Path
-from uuid import uuid4
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from PIL import Image
 
-STORAGE_DIR = Path("storage")
+from service.config import STORAGE_DIR
+from service.db import Job, SessionLocal, init_db
 
-app = FastAPI(title="Moved Object Detection")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(title="Moved Object Detection", lifespan=lifespan)
 
 
 def read_photo(upload: UploadFile, name: str) -> bytes:
@@ -36,4 +44,16 @@ def create_job(before: UploadFile = File(...), after: UploadFile = File(...)):
     (directory / "before").write_bytes(before_data)
     (directory / "after").write_bytes(after_data)
 
+    with SessionLocal.begin() as session:
+        session.add(Job(id=job_id, status="queued"))
+
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: UUID):
+    with SessionLocal() as session:
+        job = session.get(Job, str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return {"job_id": job.id, "status": job.status, "created_at": job.created_at}
