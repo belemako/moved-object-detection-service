@@ -108,7 +108,13 @@ def find_job(job_id: UUID) -> Job:
 @app.get("/jobs/{job_id}")
 def get_job(job_id: UUID):
     job = find_job(job_id)
-    response = {"job_id": job.id, "status": job.status, "created_at": job.created_at}
+    response = {
+        "job_id": job.id,
+        "status": job.status,
+        "attempts": job.attempts,
+        "error": job.error,
+        "created_at": job.created_at,
+    }
     if job.status == "completed":
         report = STORAGE_DIR / job.id / "changes.json"
         response["result"] = json.loads(report.read_text())
