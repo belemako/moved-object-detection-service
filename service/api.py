@@ -2,10 +2,11 @@ import io
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
+import redis
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from PIL import Image
 
-from service.config import STORAGE_DIR
+from service.config import QUEUE_NAME, REDIS_URL, STORAGE_DIR
 from service.db import Job, SessionLocal, init_db
 
 
@@ -16,6 +17,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Moved Object Detection", lifespan=lifespan)
+queue = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
 
 def read_photo(upload: UploadFile, name: str) -> bytes:
@@ -46,6 +48,13 @@ def create_job(before: UploadFile = File(...), after: UploadFile = File(...)):
 
     with SessionLocal.begin() as session:
         session.add(Job(id=job_id, status="queued"))
+
+    try:
+        queue.lpush(QUEUE_NAME, job_id)
+    except redis.RedisError:
+        with SessionLocal.begin() as session:
+            session.get(Job, job_id).status = "failed"
+        raise HTTPException(status_code=503, detail="Could not add the job to the queue.")
 
     return {"job_id": job_id, "status": "queued"}
 
