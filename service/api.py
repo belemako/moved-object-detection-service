@@ -1,9 +1,11 @@
 import io
+import json
 from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import redis
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from PIL import Image
 
 from service.config import QUEUE_NAME, REDIS_URL, STORAGE_DIR
@@ -59,10 +61,28 @@ def create_job(before: UploadFile = File(...), after: UploadFile = File(...)):
     return {"job_id": job_id, "status": "queued"}
 
 
-@app.get("/jobs/{job_id}")
-def get_job(job_id: UUID):
+def find_job(job_id: UUID) -> Job:
     with SessionLocal() as session:
         job = session.get(Job, str(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found.")
-    return {"job_id": job.id, "status": job.status, "created_at": job.created_at}
+    return job
+
+
+@app.get("/jobs/{job_id}")
+def get_job(job_id: UUID):
+    job = find_job(job_id)
+    response = {"job_id": job.id, "status": job.status, "created_at": job.created_at}
+    if job.status == "completed":
+        report = STORAGE_DIR / job.id / "changes.json"
+        response["result"] = json.loads(report.read_text())
+        response["image_url"] = f"/jobs/{job.id}/image"
+    return response
+
+
+@app.get("/jobs/{job_id}/image")
+def get_job_image(job_id: UUID):
+    job = find_job(job_id)
+    if job.status != "completed":
+        raise HTTPException(status_code=409, detail=f"Job is {job.status}.")
+    return FileResponse(STORAGE_DIR / job.id / "annotated.png", media_type="image/png")
