@@ -4,9 +4,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import torch
 from PIL import Image, ImageDraw, ImageFont, ImageOps
-from transformers import AutoImageProcessor, AutoModelForObjectDetection
 
 MODEL_NAME = "facebook/detr-resnet-50"
 
@@ -57,12 +55,16 @@ def load_image(path: str | Path) -> Image.Image:
 
 class Detector:
     def __init__(self, model_name: str = MODEL_NAME, device: str | None = None):
+        from transformers import AutoImageProcessor, AutoModelForObjectDetection
+
         self.device = device or "cpu"
         self.processor = AutoImageProcessor.from_pretrained(model_name)
         self.model = AutoModelForObjectDetection.from_pretrained(model_name)
         self.model.to(self.device).eval()
 
     def detect(self, image: Image.Image, threshold: float = 0.7) -> list[Detection]:
+        import torch
+
         inputs = self.processor(images=image, return_tensors="pt").to(self.device)
         with torch.inference_mode():
             outputs = self.model(**inputs)
@@ -369,6 +371,23 @@ def render_changes(after: Image.Image, result: dict) -> Image.Image:
     return add_legend(image, font)
 
 
+def analyze_pair(
+    detector: Detector,
+    before: Image.Image,
+    after: Image.Image,
+    confidence: float = 0.7,
+    movement_threshold: float = 0.05,
+) -> tuple[dict, Image.Image]:
+    """Detect objects in both photos, compare them, and draw the changes."""
+    before_detections = detector.detect(before, confidence)
+    after_detections = detector.detect(after, confidence)
+    before_detections = align_to_after(before_detections, before.size, after.size)
+    result = compare_detections(
+        before_detections, after_detections, after.size, movement_threshold
+    )
+    return result, render_changes(after, result)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Find moved objects in before and after photos.")
     parser.add_argument("before", type=Path)
@@ -384,18 +403,23 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     args = parser.parse_args()
 
-    before = load_image(args.before)
-    after = load_image(args.after)
-    detector = Detector(device=args.device)
-    before_detections = detector.detect(before, args.confidence)
-    after_detections = detector.detect(after, args.confidence)
-    before_detections = align_to_after(before_detections, before.size, after.size)
+    # Check the inputs before loading the model.
+    try:
+        before = load_image(args.before)
+        after = load_image(args.after)
+        align_to_after([], before.size, after.size)
+        compare_detections([], [], after.size, args.movement_threshold)
+        if not 0 <= args.confidence <= 1:
+            raise ValueError("Confidence must be between 0 and 1.")
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
-    result = compare_detections(
-        before_detections, after_detections, after.size, args.movement_threshold
+    detector = Detector(device=args.device)
+    result, image = analyze_pair(
+        detector, before, after, args.confidence, args.movement_threshold
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    render_changes(after, result).save(args.output_dir / "annotated.png")
+    image.save(args.output_dir / "annotated.png")
     report = json.dumps(result, indent=2)
     (args.output_dir / "changes.json").write_text(report + "\n")
     print(report)
