@@ -1,7 +1,7 @@
 import argparse
 import json
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
@@ -16,11 +16,38 @@ class Detection:
     label: str
     score: float
     box: list[float]  # [x1, y1, x2, y2] in pixels
+    colors: list[float] | None = field(default=None, repr=False, compare=False)
+
+    def to_dict(self) -> dict:
+        return {"label": self.label, "score": self.score, "box": self.box}
 
     @property
     def center(self) -> tuple[float, float]:
         x1, y1, x2, y2 = self.box
         return ((x1 + x2) / 2, (y1 + y2) / 2)
+
+
+def color_histogram(image: Image.Image, box: list[float]) -> list[float]:
+    """Describe the colors inside a box as the share of pixels in each color group."""
+    x1, y1, x2, y2 = box
+    # Ignore the edges of the box, which often contain background.
+    margin_x, margin_y = (x2 - x1) * 0.15, (y2 - y1) * 0.15
+    crop = image.crop((x1 + margin_x, y1 + margin_y, x2 - margin_x, y2 - margin_y))
+    pixels = crop.resize((32, 32)).tobytes()
+
+    histogram = [0] * 64
+    for offset in range(0, len(pixels), 3):
+        red, green, blue = pixels[offset:offset + 3]
+        group = (red // 64) * 16 + (green // 64) * 4 + (blue // 64)
+        histogram[group] += 1
+    return [count / (32 * 32) for count in histogram]
+
+
+def color_difference(first: Detection, second: Detection) -> float:
+    """Return 0 for identical colors and 1 for completely different colors."""
+    if first.colors is None or second.colors is None:
+        return 0.0
+    return sum(abs(a - b) for a, b in zip(first.colors, second.colors)) / 2
 
 
 def load_image(path: str | Path) -> Image.Image:
@@ -60,6 +87,7 @@ class Detector:
                     label=self.model.config.id2label[int(label)],
                     score=round(float(score), 4),
                     box=[round(value, 2) for value in clipped],
+                    colors=color_histogram(image, clipped),
                 )
             )
         return sorted(detections, key=lambda detection: detection.score, reverse=True)
@@ -96,19 +124,21 @@ def align_to_after(
                     round(x2 * scale_x, 2),
                     round(y2 * scale_y, 2),
                 ],
+                colors=detection.colors,
             )
         )
     return aligned
 
 
-def match_closest_pairs(
+def match_best_pairs(
     before: list[Detection],
     after: list[Detection],
     used_before: set[int],
     used_after: set[int],
+    diagonal: float,
     max_distance: float = math.inf,
 ) -> list[tuple[int, int]]:
-    """Pair same-label objects, starting with the closest pair overall."""
+    """Pair same-label objects, starting with the best match overall."""
     pairs = []
     for i, before_detection in enumerate(before):
         if i in used_before:
@@ -118,7 +148,8 @@ def match_closest_pairs(
                 continue
             distance = math.dist(before_detection.center, after_detection.center)
             if distance <= max_distance:
-                pairs.append((distance, i, j))
+                cost = distance / diagonal + 0.8 * color_difference(before_detection, after_detection)
+                pairs.append((cost, i, j))
 
     pairs.sort()
     matches = []
@@ -152,20 +183,20 @@ def compare_detections(
         return {
             "status": status,
             "label": before[i].label,
-            "before": asdict(before[i]),
-            "after": asdict(after[j]),
+            "before": before[i].to_dict(),
+            "after": after[j].to_dict(),
             "distance_pixels": round(distance, 2),
         }
 
     # First, pair objects that stayed in place.
-    stationary = match_closest_pairs(
-        before, after, used_before, used_after, movement_threshold * diagonal
+    stationary = match_best_pairs(
+        before, after, used_before, used_after, diagonal, movement_threshold * diagonal
     )
     for i, j in stationary:
         unchanged.append(matched_item(i, j, "unchanged"))
 
     # Then, pair the remaining objects of the same label. These have moved.
-    for i, j in match_closest_pairs(before, after, used_before, used_after):
+    for i, j in match_best_pairs(before, after, used_before, used_after, diagonal):
         changes.append(matched_item(i, j, "moved"))
 
     for j, detection in enumerate(after):
@@ -175,7 +206,7 @@ def compare_detections(
                     "status": "appeared",
                     "label": detection.label,
                     "before": None,
-                    "after": asdict(detection),
+                    "after": detection.to_dict(),
                     "distance_pixels": None,
                 }
             )
@@ -186,7 +217,7 @@ def compare_detections(
                 {
                     "status": "disappeared",
                     "label": detection.label,
-                    "before": asdict(detection),
+                    "before": detection.to_dict(),
                     "after": None,
                     "distance_pixels": None,
                 }
