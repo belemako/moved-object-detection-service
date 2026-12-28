@@ -27,3 +27,33 @@ The command writes `annotated.png` and `changes.json` to the output directory.
 Objects are matched only when they have the same label. The matcher first pairs
 objects that stayed in place, then pairs the remaining objects using distance
 and color.
+
+## Run the service locally
+
+Start PostgreSQL and Redis, then run the API and a worker in separate terminals:
+
+```bash
+brew services start postgresql@16 redis
+DATABASE_URL=postgresql+psycopg://localhost/moved_objects .venv/bin/uvicorn service.api:app --reload
+DATABASE_URL=postgresql+psycopg://localhost/moved_objects .venv/bin/python -m service.worker
+```
+
+Open http://127.0.0.1:8000/docs to upload photos and check job results.
+
+## Run with Docker Compose
+
+```bash
+docker compose up --build -d
+docker compose up -d --scale worker=3
+docker compose down
+```
+
+The first build takes a while because it downloads PyTorch and the model.
+API and workers share a volume for photos and results.
+
+## Tests
+
+```bash
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
