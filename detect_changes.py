@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from transformers import AutoImageProcessor, AutoModelForObjectDetection
 
 MODEL_NAME = "facebook/detr-resnet-50"
@@ -252,30 +252,121 @@ def box_center(box: list[float]) -> tuple[float, float]:
     return ((x1 + x2) / 2, (y1 + y2) / 2)
 
 
+def draw_arrow(
+    draw: ImageDraw.ImageDraw,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    color: tuple[int, int, int],
+    width: int,
+) -> None:
+    """Draw a line with an arrowhead at the end."""
+    draw.line((start, end), fill=color, width=width)
+    angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    size = width * 5
+    left = (end[0] - size * math.cos(angle - 0.5), end[1] - size * math.sin(angle - 0.5))
+    right = (end[0] - size * math.cos(angle + 0.5), end[1] - size * math.sin(angle + 0.5))
+    draw.polygon([end, left, right], fill=color)
+
+
+def draw_label(
+    draw: ImageDraw.ImageDraw,
+    image_size: tuple[int, int],
+    box: list[float],
+    text: str,
+    color: tuple[int, int, int],
+    font: ImageFont.FreeTypeFont,
+    occupied: list[tuple[float, float, float, float]],
+) -> None:
+    """Draw a text label near a box without covering another label."""
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    padding = 3
+    label_width = right - left + 2 * padding
+    label_height = bottom - top + 2 * padding
+
+    x = max(0, min(box[0], image_size[0] - label_width))
+    y = box[1] - label_height
+    if y < 0:
+        y = box[1]
+
+    # Move the label down while it overlaps one that is already drawn.
+    while any(
+        x < other_right and x + label_width > other_left
+        and y < other_bottom and y + label_height > other_top
+        for other_left, other_top, other_right, other_bottom in occupied
+    ):
+        y += label_height
+    y = max(0, min(y, image_size[1] - label_height))
+
+    area = (x, y, x + label_width, y + label_height)
+    occupied.append(area)
+    draw.rectangle(area, fill=color)
+    text_color = (0, 0, 0) if color == COLORS["original"] else (255, 255, 255)
+    draw.text((x + padding, y + padding - top), text, fill=text_color, font=font)
+
+
+def add_legend(image: Image.Image, font: ImageFont.FreeTypeFont) -> Image.Image:
+    """Add a legend below the image explaining each color."""
+    entries = [
+        ("Original position", COLORS["original"]),
+        ("New position", COLORS["new"]),
+        ("Appeared", COLORS["appeared"]),
+        ("Disappeared", COLORS["disappeared"]),
+    ]
+    size = font.size
+    row_height = size + 12
+
+    positions = []
+    x, y = 10, 6
+    for text, color in entries:
+        entry_width = size + 8 + math.ceil(font.getlength(text)) + 18
+        if x > 10 and x + entry_width > image.width:
+            x = 10
+            y += row_height
+        positions.append((x, y, text, color))
+        x += entry_width
+
+    output = Image.new("RGB", (image.width, image.height + y + row_height), (255, 255, 255))
+    output.paste(image, (0, 0))
+    draw = ImageDraw.Draw(output)
+    for x, y, text, color in positions:
+        top = image.height + y
+        draw.rectangle((x, top, x + size, top + size), fill=color)
+        draw.text((x + size + 8, top), text, fill=(0, 0, 0), font=font)
+    return output
+
+
 def render_changes(after: Image.Image, result: dict) -> Image.Image:
     """Draw the changes on a copy of the after photo."""
     image = after.copy()
     draw = ImageDraw.Draw(image)
     width = max(2, max(image.size) // 300)
+    font = ImageFont.load_default(size=max(12, max(image.size) // 60))
+    labels = []
+
+    def mark(box: list[float], text: str, color: tuple[int, int, int]) -> None:
+        draw.rectangle(box, outline=color, width=width)
+        labels.append((box, text, color))
 
     for change in result["changes"]:
         status = change["status"]
+        name = f"{change['id']}: {change['label']}"
         if status == "moved":
             original_box = change["before"]["box"]
             new_box = change["after"]["box"]
-            draw.rectangle(original_box, outline=COLORS["original"], width=width)
-            draw.rectangle(new_box, outline=COLORS["new"], width=width)
-            draw.line(
-                (box_center(original_box), box_center(new_box)),
-                fill=COLORS["new"],
-                width=width,
-            )
+            mark(original_box, f"{name} (before)", COLORS["original"])
+            mark(new_box, f"{name} (after)", COLORS["new"])
+            draw_arrow(draw, box_center(original_box), box_center(new_box), COLORS["new"], width)
         elif status == "appeared":
-            draw.rectangle(change["after"]["box"], outline=COLORS["appeared"], width=width)
+            mark(change["after"]["box"], f"{name} (appeared)", COLORS["appeared"])
         elif status == "disappeared":
-            draw.rectangle(change["before"]["box"], outline=COLORS["disappeared"], width=width)
+            mark(change["before"]["box"], f"{name} (disappeared)", COLORS["disappeared"])
 
-    return image
+    # Draw labels last so boxes and arrows do not cover them.
+    occupied = []
+    for box, text, color in labels:
+        draw_label(draw, image.size, box, text, color, font, occupied)
+
+    return add_legend(image, font)
 
 
 def main() -> None:
