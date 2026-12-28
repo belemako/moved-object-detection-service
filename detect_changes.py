@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import torch
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from transformers import AutoImageProcessor, AutoModelForObjectDetection
 
 MODEL_NAME = "facebook/detr-resnet-50"
@@ -239,6 +239,45 @@ def compare_detections(
     }
 
 
+COLORS = {
+    "original": (255, 140, 0),
+    "new": (0, 120, 255),
+    "appeared": (0, 170, 70),
+    "disappeared": (230, 30, 60),
+}
+
+
+def box_center(box: list[float]) -> tuple[float, float]:
+    x1, y1, x2, y2 = box
+    return ((x1 + x2) / 2, (y1 + y2) / 2)
+
+
+def render_changes(after: Image.Image, result: dict) -> Image.Image:
+    """Draw the changes on a copy of the after photo."""
+    image = after.copy()
+    draw = ImageDraw.Draw(image)
+    width = max(2, max(image.size) // 300)
+
+    for change in result["changes"]:
+        status = change["status"]
+        if status == "moved":
+            original_box = change["before"]["box"]
+            new_box = change["after"]["box"]
+            draw.rectangle(original_box, outline=COLORS["original"], width=width)
+            draw.rectangle(new_box, outline=COLORS["new"], width=width)
+            draw.line(
+                (box_center(original_box), box_center(new_box)),
+                fill=COLORS["new"],
+                width=width,
+            )
+        elif status == "appeared":
+            draw.rectangle(change["after"]["box"], outline=COLORS["appeared"], width=width)
+        elif status == "disappeared":
+            draw.rectangle(change["before"]["box"], outline=COLORS["disappeared"], width=width)
+
+    return image
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Find moved objects in before and after photos.")
     parser.add_argument("before", type=Path)
@@ -251,6 +290,7 @@ def main() -> None:
         default=0.05,
         help="Movement threshold as a fraction of the image diagonal.",
     )
+    parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     args = parser.parse_args()
 
     before = load_image(args.before)
@@ -263,7 +303,11 @@ def main() -> None:
     result = compare_detections(
         before_detections, after_detections, after.size, args.movement_threshold
     )
-    print(json.dumps(result, indent=2))
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    render_changes(after, result).save(args.output_dir / "annotated.png")
+    report = json.dumps(result, indent=2)
+    (args.output_dir / "changes.json").write_text(report + "\n")
+    print(report)
 
 
 if __name__ == "__main__":
