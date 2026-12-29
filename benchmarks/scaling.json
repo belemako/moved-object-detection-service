@@ -1,0 +1,46 @@
+{
+  "docker_cpus": 8,
+  "docker_memory_bytes": 4106539008,
+  "results": [
+    {
+      "workers": 1,
+      "jobs": 24,
+      "seconds": 54.31,
+      "jobs_per_second": 0.442,
+      "peak_total_mib": 944.7,
+      "peak_workers_mib": 825.6,
+      "memory_limit_mib": 3916.3,
+      "speedup": 1.0
+    },
+    {
+      "workers": 2,
+      "jobs": 24,
+      "seconds": 53.65,
+      "jobs_per_second": 0.447,
+      "peak_total_mib": 1659.7,
+      "peak_workers_mib": 1538.6,
+      "memory_limit_mib": 3916.3,
+      "speedup": 1.01
+    },
+    {
+      "workers": 3,
+      "jobs": 24,
+      "seconds": 57.77,
+      "jobs_per_second": 0.415,
+      "peak_total_mib": 2241.4,
+      "peak_workers_mib": 2115.0,
+      "memory_limit_mib": 3916.3,
+      "speedup": 0.94
+    },
+    {
+      "workers": 4,
+      "jobs": 24,
+      "seconds": 66.76,
+      "jobs_per_second": 0.359,
+      "peak_total_mib": 2658.6,
+      "peak_workers_mib": 2510.3,
+      "memory_limit_mib": 3916.3,
+      "speedup": 0.81
+    }
+  ]
+}

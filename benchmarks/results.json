@@ -1,0 +1,30 @@
+{
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "cpu_count": 8,
+  "results": [
+    {
+      "workers": 1,
+      "jobs": 36,
+      "seconds": 85.56,
+      "speedup": 1.0
+    },
+    {
+      "workers": 2,
+      "jobs": 36,
+      "seconds": 86.28,
+      "speedup": 0.99
+    },
+    {
+      "workers": 3,
+      "jobs": 36,
+      "seconds": 70.66,
+      "speedup": 1.21
+    },
+    {
+      "workers": 4,
+      "jobs": 36,
+      "seconds": 78.97,
+      "speedup": 1.08
+    }
+  ]
+}
