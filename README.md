@@ -54,7 +54,7 @@ API and workers share a volume for photos and results.
 ## Benchmark
 
 ```bash
-.venv/bin/python benchmark.py --workers 1 3 --jobs 9
+.venv/bin/python benchmark.py --workers 1 2 3 --jobs 24
 ```
 
 The script changes the number of running workers, so run it when no other jobs
@@ -62,17 +62,19 @@ are in progress. It waits for the workers to load the model, warms them up, and
 then measures how long a batch of jobs takes from submission until every job is
 complete.
 
+Each worker is limited to 2 PyTorch threads with `TORCH_NUM_THREADS=2`.
 Measured on this Mac with Docker limited to 8 CPUs and 4 GB of memory:
 
 | Workers | Jobs | Time | Speedup |
 | --- | --- | --- | --- |
-| 1 | 9 | 19.07 s | 1.00x |
-| 3 | 9 | 21.49 s | 0.89x |
+| 1 | 24 | 58.89 s | 1.00x |
+| 2 | 24 | 47.69 s | 1.23x |
+| 3 | 24 | 42.40 s | 1.39x |
 
-Three workers were slightly slower than one. Each worker loads its own copy of
-the model, and with only 4 GB available to Docker, the workers competed for
-memory. More workers help when the machine has enough CPU and memory for each
-of them. The raw results are in `benchmarks/results.json`.
+Three workers finished the batch **1.39x** faster than one worker. The speedup
+is smaller than the number of workers because they share the same CPUs and
+memory. A later run with 36 jobs still found 3 workers to be the best setting,
+at 1.21x. The latest raw results are in `benchmarks/results.json`.
 
 ## Tests
 
