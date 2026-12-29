@@ -1,5 +1,7 @@
 import json
 import time
+import os 
+import torch
 
 import redis
 
@@ -50,6 +52,9 @@ def process_job(job_id: str, detector: Detector, queue: redis.Redis) -> None:
 
 
 def main() -> None:
+    threads = os.getenv("TORCH_NUM_THREADS")
+    if threads:
+        torch.set_num_threads(int(threads))
     init_db()
     queue = redis.Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=None)
     print("Loading model...")
